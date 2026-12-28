@@ -911,6 +911,7 @@ pub fn spawn(hub: Arc<Hub>, opts: Options) -> std::io::Result<Handle> {
     let (tx, rx) = channel();
     let (wake_r, wake_w) = UnixStream::pair()?;
     wake_r.set_nonblocking(true)?;
+    wake_w.set_nonblocking(true)?; // full means that the worker is woken anyway
     let netlink = open_uevent_socket()
         .map_err(|e| eprintln!("8bitdo4linux: no uevent socket ({e}); falling back to periodic rescans"))
         .ok();

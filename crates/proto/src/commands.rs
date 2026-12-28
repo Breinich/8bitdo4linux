@@ -261,11 +261,9 @@ impl ObjectReader {
     /// Feeds a reply; returns `true` if it was a read chunk inside the object.
     pub fn push(&mut self, reply: &[u8]) -> bool {
         let Some((off, data)) = parse_read_reply(reply) else { return false };
-        if off + data.len() > OBJECT_LEN {
-            return false;
-        }
-        self.buf[off..off + data.len()].copy_from_slice(data);
-        self.filled[off..off + data.len()].fill(true);
+        let Some(end) = off.checked_add(data.len()).filter(|end| *end <= OBJECT_LEN) else { return false };
+        self.buf[off..end].copy_from_slice(data);
+        self.filled[off..end].fill(true);
         true
     }
     /// The object once every byte has arrived.
@@ -276,7 +274,7 @@ impl ObjectReader {
 
 /// `01` write chunks for `data` placed at `offset` of the 1592-byte object (<= 45 bytes each). [V]
 pub fn write_range(offset: usize, data: &[u8]) -> Vec<Request> {
-    assert!(offset + data.len() <= OBJECT_LEN, "write outside the object");
+    assert!(offset.checked_add(data.len()).is_some_and(|end| end <= OBJECT_LEN), "write outside the object");
     data.chunks(CHUNK)
         .enumerate()
         .map(|(i, c)| {
@@ -663,6 +661,13 @@ mod calibrate_tests {
 #[cfg(test)]
 mod active_slot_tests {
     use super::*;
+
+    /// The sum must not wrap around: a packet with a wrong offset would be built.
+    #[test]
+    #[should_panic(expected = "write outside the object")]
+    fn an_offset_near_the_end_of_the_number_range_is_refused() {
+        write_range(usize::MAX, &[0; 2]);
+    }
 
     /// The firmware does not bounds-check `01`: a wrong offset or length corrupts RAM. Whatever
     /// the input, the frame is a write of exactly two bytes at 0x12, with the CRCs from the firmware analysis.

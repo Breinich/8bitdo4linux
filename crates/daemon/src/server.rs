@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +15,7 @@ use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::access::Access;
+use crate::access::{Access, Allowed};
 use crate::hub::Hub;
 use crate::input;
 use crate::ops;
@@ -27,6 +27,8 @@ const MAX_LINE: u64 = 2 * UpdateFile::MAX_LEN as u64 + 64 * 1024;
 const MAX_CONNECTIONS: usize = 64;
 /// So that one user cannot use up all connections.
 const MAX_PER_USER: usize = 32;
+/// How often a subscribed connection is asked again whether its user is still there.
+const RECHECK: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(5) };
 const REFRESH_WAIT: Duration = Duration::from_secs(15);
 /// Longest wait for a device operation (it may queue behind others; a macro upload takes a while).
 const OP_WAIT: Duration = Duration::from_secs(300);
@@ -44,7 +46,10 @@ pub fn serve(path: &Path, ctx: Arc<Ctx>) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let _ = std::fs::remove_file(path);
+    // Only what an earlier daemon left: a wrong --socket must not delete a file.
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+        std::fs::remove_file(path)?;
+    }
     let listener = UnixListener::bind(path)?;
     // World-connectable: the decision is made per connection from SO_PEERCRED.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
@@ -57,13 +62,25 @@ pub fn serve(path: &Path, ctx: Arc<Ctx>) -> io::Result<()> {
             let _ = reject(&stream, "busy", "too many connections");
             continue;
         }
-        let (ctx, open) = (ctx.clone(), open.clone());
+        let (ctx, place) = (ctx.clone(), Place { open: open.clone(), uid });
         std::thread::spawn(move || {
+            let _place = place;
             let _ = connection(stream, &ctx);
-            leave(&mut open.lock().expect("connection count"), uid);
         });
     }
     Ok(())
+}
+
+/// A counted connection. Given back however its thread ends, also by a panic.
+struct Place {
+    open: Arc<Mutex<HashMap<u32, usize>>>,
+    uid: u32,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        leave(&mut self.open.lock().expect("connection count"), self.uid);
+    }
 }
 
 /// Counts a new connection of `uid`, or refuses it.
@@ -86,6 +103,10 @@ fn leave(open: &mut HashMap<u32, usize>, uid: u32) {
 
 fn reject(mut s: &UnixStream, code: &str, msg: &str) -> io::Result<()> {
     writeln!(s, "{}", json!({"ok": false, "error": msg, "code": code}))
+}
+
+fn denied(msg: &str) -> Value {
+    json!({"ok": false, "error": msg, "code": "access_denied"})
 }
 
 #[derive(Deserialize)]
@@ -126,9 +147,16 @@ impl Drop for Subscriptions<'_> {
 
 fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
     let uid = getsockopt(&stream, PeerCredentials).map_err(io::Error::from)?.uid();
-    if let Err(msg) = ctx.access.check(uid) {
-        return reject(&stream, "access_denied", &msg);
-    }
+    serve_peer(stream, ctx, uid)
+}
+
+fn serve_peer(stream: UnixStream, ctx: &Arc<Ctx>, uid: u32) -> io::Result<()> {
+    // Who sits at the computer can leave while the connection is open; root and group members stay what they are.
+    let by_session = match ctx.access.check(uid) {
+        Ok(allowed) => allowed == Allowed::LocalSession,
+        Err(msg) => return reject(&stream, "access_denied", &msg),
+    };
+    let mut guarded = false;
     let writer = Arc::new(Writer(Mutex::new(stream.try_clone()?)));
     let mut subs = Subscriptions { ctx, closed: Arc::new(AtomicBool::new(false)), input: None };
     let mut watching = false;
@@ -141,6 +169,9 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
         }
         if line.trim().is_empty() {
             continue;
+        }
+        if by_session && let Err(msg) = ctx.access.check(uid) {
+            return writer.line(&denied(&msg));
         }
         let mut start_input = None;
         let mut start_watch = false;
@@ -187,6 +218,10 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
             }
         };
         writer.line(&reply)?;
+        if by_session && !guarded && (start_watch || start_input.is_some()) {
+            guarded = true;
+            spawn_guard(ctx.clone(), writer.clone(), subs.closed.clone(), uid);
+        }
         // After the reply: clients skip events until it arrives.
         if start_watch {
             spawn_watcher(ctx.clone(), writer.clone(), subs.closed.clone());
@@ -196,6 +231,27 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Hangs up on a subscriber whose user is no longer at the computer. Only subscriptions need it: everything else is
+/// a request, and one that runs, like a firmware update, is not broken off.
+fn spawn_guard(ctx: Arc<Ctx>, w: Arc<Writer>, closed: Arc<AtomicBool>, uid: u32) {
+    std::thread::spawn(move || {
+        let mut next = Instant::now() + RECHECK;
+        while !closed.load(Ordering::Relaxed) {
+            let now = Instant::now();
+            if now < next {
+                ctx.hub.wait_changed(ctx.hub.get().0, &closed, next - now);
+                continue;
+            }
+            if let Err(msg) = ctx.access.check(uid) {
+                let _ = w.line(&denied(&msg));
+                let _ = w.0.lock().expect("writer lock").shutdown(std::net::Shutdown::Both);
+                return;
+            }
+            next = Instant::now() + RECHECK;
+        }
+    });
 }
 
 fn spawn_watcher(ctx: Arc<Ctx>, w: Arc<Writer>, closed: Arc<AtomicBool>) {
@@ -479,6 +535,73 @@ mod tests {
         client.write_all(b"\xff\xfe\n").unwrap(); // not UTF-8: the read fails
         assert!(conn.join().unwrap().is_err());
         assert!(until(false), "the watcher is still subscribed");
+    }
+
+    /// Two users at one computer: whoever switched away must not go on reading the controller, or write to it.
+    #[test]
+    fn who_leaves_the_computer_loses_the_connection() {
+        let present = Arc::new(AtomicBool::new(true));
+        let connect = || {
+            let (worker, _) = crate::worker::Handle::for_test();
+            let mut access = Access::new(None);
+            access.present = Some(present.clone());
+            let ctx = Arc::new(Ctx { hub: Arc::new(hub_with(&["A"])), worker, access });
+            let hub = ctx.hub.clone();
+            let (client, server) = UnixStream::pair().unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            // Another uid than root, which needs no session.
+            std::thread::spawn(move || serve_peer(server, &ctx, 1000));
+            (client.try_clone().unwrap(), BufReader::new(client), hub)
+        };
+        let read = |r: &mut BufReader<UnixStream>| {
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap_or_default()
+        };
+        let (mut watcher, mut events, hub) = connect();
+        writeln!(watcher, r#"{{"id":1,"args":["watch"]}}"#).unwrap();
+        assert_eq!(read(&mut events)["ok"], true);
+        assert_eq!(read(&mut events)["event"], "state");
+        let (mut idle, mut replies, _) = connect();
+        writeln!(idle, r#"{{"id":1,"args":["version"]}}"#).unwrap();
+        assert_eq!(read(&mut replies)["ok"], true);
+        std::thread::sleep(3 * RECHECK);
+        assert!(hub.watched(), "still at the computer");
+
+        present.store(false, Ordering::Relaxed);
+        assert_eq!(read(&mut events)["code"], "access_denied", "nothing was sent, it is told all the same");
+        assert_eq!(read(&mut events), Value::Null, "and hung up on");
+        assert!((0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            !hub.watched()
+        }));
+        writeln!(idle, r#"{{"id":2,"args":["version"]}}"#).unwrap();
+        assert_eq!(read(&mut replies)["code"], "access_denied");
+    }
+
+    /// After 32 of them the user would be locked out until the daemon restarts.
+    #[test]
+    fn a_panic_gives_the_place_back() {
+        let open = Arc::new(Mutex::new(HashMap::new()));
+        assert!(admit(&mut open.lock().unwrap(), 1000));
+        let place = Place { open: open.clone(), uid: 1000 };
+        let r = std::thread::spawn(move || {
+            let _place = place;
+            panic!("expected by the test");
+        });
+        assert!(r.join().is_err());
+        assert!(open.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_wrong_socket_path_deletes_no_file() {
+        let dir = std::env::temp_dir().join(format!("8bitdo4linux-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "keep").unwrap();
+        assert!(serve(&file, test_ctx().0).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn hub_with(ids: &[&str]) -> Hub {

@@ -8,6 +8,13 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Daemon: after switching to another user or logging out, the programs of the first user no longer see or change the
+  controller. Before, the session was only checked when a program connected (#119).
+- Daemon: members of the group of `--group` are let in as well if the group comes from SSSD, LDAP or systemd-homed, and
+  the log says when the group does not exist (#120).
+- Daemon: a slow or ended login session no longer holds up or refuses other connections (#121, #124), and an internal
+  error no longer uses up a place for connections (#122).
+- Daemon: a wrong `--socket` no longer deletes a file that is not a socket (#123).
 - Page Lighting: in the narrowest window the two color wheels are one below the other. Before, the right one was cut off
   (#108).
 

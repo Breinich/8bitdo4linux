@@ -50,11 +50,22 @@ pub fn decide(
 pub struct Access {
     group: Option<String>,
     conn: Mutex<Option<zbus::blocking::Connection>>,
+    /// Instead of logind: does the peer sit at the computer?
+    #[cfg(test)]
+    pub present: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Access {
     pub fn new(group: Option<String>) -> Self {
-        Self { group, conn: Mutex::new(None) }
+        if let Some(name) = group.as_deref().filter(|n| !matches!(nix::unistd::Group::from_name(n), Ok(Some(_)))) {
+            eprintln!("8bitdo4linux: there is no group {name}; it lets nobody in");
+        }
+        Self {
+            group,
+            conn: Mutex::new(None),
+            #[cfg(test)]
+            present: None,
+        }
     }
 
     pub fn check(&self, uid: u32) -> Result<Allowed, String> {
@@ -68,14 +79,22 @@ impl Access {
         else {
             return false;
         };
-        user.gid == group.gid || group.mem.contains(&user.name)
+        // Asks the name service, so groups from SSSD, LDAP or systemd-homed count as well.
+        let Ok(name) = std::ffi::CString::new(user.name) else { return false };
+        nix::unistd::getgrouplist(&name, user.gid).is_ok_and(|all| all.contains(&group.gid))
     }
 
     fn logind_sessions(&self, uid: u32) -> Result<Vec<Session>, String> {
-        let mut slot = self.conn.lock().map_err(|_| "poisoned")?;
-        let result = Self::query(slot.get_or_insert_with_conn()?, uid);
+        #[cfg(test)]
+        if let Some(p) = &self.present {
+            let active = p.load(std::sync::atomic::Ordering::Relaxed);
+            return Ok(vec![Session { uid, active, remote: false, seat: Some("seat0".into()) }]);
+        }
+        // Only while the connection is made or copied: a slow logind must not hold up the checks of others.
+        let conn = self.conn.lock().map_err(|_| "poisoned")?.get_or_insert_with_conn()?.clone();
+        let result = Self::query(&conn, uid);
         if result.is_err() {
-            *slot = None; // reconnect next time
+            *self.conn.lock().map_err(|_| "poisoned")? = None; // reconnect next time
         }
         result
     }
@@ -109,12 +128,9 @@ impl Access {
                 let v: zbus::zvariant::OwnedValue = r.body().deserialize().map_err(|x| x.to_string())?;
                 bool::try_from(v).map_err(|x| x.to_string())
             };
-            out.push(Session {
-                uid: suid,
-                active: get("Active")?,
-                remote: get("Remote")?,
-                seat: (!seat.is_empty()).then_some(seat),
-            });
+            // A session that ended since the list was made says nothing about the others.
+            let (Ok(active), Ok(remote)) = (get("Active"), get("Remote")) else { continue };
+            out.push(Session { uid: suid, active, remote, seat: (!seat.is_empty()).then_some(seat) });
         }
         Ok(out)
     }
@@ -178,6 +194,19 @@ mod tests {
     #[test]
     fn group_member_skips_logind() {
         assert_eq!(decide(1000, true, never), Ok(Allowed::Group));
+    }
+
+    /// The name service knows every group of a user, /etc/group only the ones that are written there.
+    #[test]
+    fn every_group_of_the_user_counts() {
+        let user = nix::unistd::User::from_uid(nix::unistd::getuid()).unwrap().unwrap();
+        let name = std::ffi::CString::new(user.name).unwrap();
+        for gid in nix::unistd::getgrouplist(&name, user.gid).unwrap() {
+            let Ok(Some(group)) = nix::unistd::Group::from_gid(gid) else { continue };
+            assert!(Access::new(Some(group.name.clone())).in_group(user.uid.as_raw()), "{}", group.name);
+        }
+        assert!(!Access::new(Some("no-such-group-8bitdo".into())).in_group(user.uid.as_raw()));
+        assert!(!Access::new(None).in_group(user.uid.as_raw()));
     }
 
     #[test]

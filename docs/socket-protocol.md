@@ -496,3 +496,8 @@ active, local (`Remote=false`) session on a seat in logind is allowed; optionall
 configured group (`--group` / `EIGHTBITDO4LINUX_GROUP`, off by default). Group members need no local
 session, so they also have access over ssh. Others get one error line (`code: access_denied`) and the
 connection is closed.
+
+Who was let in because of a session is checked again with every request, and every 5 seconds while the
+connection is subscribed (`watch`, `input watch`). After switching to another user or logging out it gets
+the same error line, also without a request, and the connection is closed. A request that already runs,
+like a firmware update, is not broken off.
