@@ -1379,7 +1379,8 @@ fn vibration(ctl: &Rc<Ctl>) -> gtk::Widget {
 // Lighting
 
 /// Two colour wheels side by side on one card (effect colour and background), each with a caption
-/// and the orange factory mark, so both sit at the same height.
+/// and the orange factory mark, so both sit at the same height. One below the other where the page is too
+/// narrow for both.
 fn wheel_pair(
     page: &Rc<EditPage>,
     title: &str,
@@ -1391,7 +1392,12 @@ fn wheel_pair(
 ) -> (adw::PreferencesGroup, [Rc<crate::wheel::ColourPick>; 2]) {
     let g = group(title, description);
     let outer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).build();
-    let card = gtk::Box::builder().homogeneous(true).spacing(12).build();
+    let card = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(1)
+        .max_children_per_line(2)
+        .build();
     outer.append(&card);
     outer.append(&bright_bar(adj, factory_v));
     let picks = [0, 1].map(|k| {
@@ -1407,7 +1413,7 @@ fn wheel_pair(
         head.set_end_widget(Some(&mark.button));
         col.append(&head);
         col.append(&pick.panel);
-        card.append(&col);
+        card.insert(&gtk::FlowBoxChild::builder().child(&col).focusable(false).build(), -1);
         // The wheel holds full-brightness colours, so the factory colour depends on the slider.
         let (f, a) = (factory[k], adj.clone());
         let on_wheel = move || model::factory_on_wheel(f, a.value().round() as u8, factory_v);

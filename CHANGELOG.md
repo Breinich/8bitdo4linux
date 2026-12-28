@@ -6,6 +6,11 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Page Lighting: in the narrowest window the two color wheels are one below the other. Before, the right one was cut off
+  (#108).
+
 ## [0.4.1] - 2026-12-26
 
 ### Changed

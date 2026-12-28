@@ -74,8 +74,7 @@ fn no_page_is_cut_off_at_any_width() {
                 win.set_default_size(width, 800);
                 pump(60);
                 let by = overflow(win.upcast_ref());
-                // The two color wheels need 380 pixels (#108).
-                if by > 0 && (*page, width) != ("lighting", 360) {
+                if by > 0 {
                     cut.push(format!("{page} at {width}: {by} px"));
                 }
             }
