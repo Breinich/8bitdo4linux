@@ -6,7 +6,7 @@ After=systemd-udevd.service dbus.socket
 [Service]
 Type=simple
 ExecStart=/usr/bin/8bitdo4linux daemon
-# Optional: let members of a group use the socket in addition to local sessions.
+# Optional: let members of a group use the socket in addition to local sessions, also over ssh.
 # Environment=EIGHTBITDO4LINUX_GROUP=games
 Restart=on-failure
 RestartSec=3

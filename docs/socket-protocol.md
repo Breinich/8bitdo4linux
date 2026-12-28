@@ -493,5 +493,6 @@ must not take it for the response).
 
 SO_PEERCRED of each connection is checked when it is accepted: root is allowed; any uid with an
 active, local (`Remote=false`) session on a seat in logind is allowed; optionally members of a
-configured group (`--group` / `EIGHTBITDO4LINUX_GROUP`, off by default). Others get one error line
-(`code: access_denied`) and the connection is closed.
+configured group (`--group` / `EIGHTBITDO4LINUX_GROUP`, off by default). Group members need no local
+session, so they also have access over ssh. Others get one error line (`code: access_denied`) and the
+connection is closed.
