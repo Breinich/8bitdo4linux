@@ -1,9 +1,12 @@
 //! Device operations behind the profile / settings / macro / rumble socket commands.
 //!
 //! Everything here runs inside the worker thread, over a [`Transport`] (the hidraw node in
-//! production, an in-memory controller in the tests). One rule governs all of it: one request at
+//! production, an in-memory controller in the tests). One rule governs [`execute`]: one request at
 //! a time, wait for its acknowledgement, and on a missing acknowledgement stop and report. The
-//! dongle may be stuck, so nothing is ever retried. Every write is read back and compared.
+//! dongle may be stuck, so [`execute`] never retries. Its callers do so only where that is known to be
+//! harmless, and at most once: [`read_led`], [`set_led`] and `firmware::ask`. The firmware
+//! installation ([`update`]) has an exchange of its own, which repeats requests. Every write of the
+//! configuration is read back and compared.
 
 use std::fs::File;
 use std::io;

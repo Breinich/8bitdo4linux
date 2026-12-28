@@ -1,11 +1,18 @@
-//! The single worker that owns all device I/O.
+//! The single worker: the only one in the daemon that sends anything to a controller or dongle.
+//!
+//! Others only read: the drain of `evdev.rs` and each `input watch` (`input.rs`) have threads and open
+//! nodes of their own. `status --direct` is a process of its own and does send a battery query.
 //!
 //! One thread, one poll loop over: a wake pipe (jobs from socket clients), the kernel uevent
 //! netlink socket (hotplug), and the uhid fds of the virtual battery devices. Battery sampling
-//! is a small per-device state machine driven by deadlines, so nothing blocks for seconds.
+//! is a small per-device state machine driven by deadlines: it blocks the loop only while it waits for a
+//! reply ([`REPLY_TIMEOUT`] each), not between the reads.
 //! Device operations (profiles, settings, macros, rumble) are [`Job::Op`]s executed here, one at a
 //! time; while one runs the device is marked busy and no sample is scheduled for it, and sampling
-//! resumes only after a short quiet time ([`OP_QUIET`]).
+//! resumes only after a short quiet time ([`OP_QUIET`]). An operation blocks the loop until it is done, which
+//! can take seconds (a rumble test, the wait after linking) and for a firmware installation longer.
+//! No operation is repeated here, but what is still to be done is tried again after [`COMMIT_BACKOFF`]: a
+//! failed commit of unsaved settings, and putting back the vibration levels.
 //! While at least one client watches the state, the active slot is read every [`ACTIVE_POLL`]
 //! so that a profile switch with the controller's own button reaches the clients.
 //!
