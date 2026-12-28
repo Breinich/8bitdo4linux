@@ -11,11 +11,16 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  # Docs-only changes (Markdown, LICENSE, docs/, site/) skip the build: `ci` is then skipped, which
+  # Docs-only changes (Markdown, LICENSE, docs/, site/) skip the build: `required` is then skipped, which
   # counts as passed for the required check. No test reads these files. Pushes to main always build.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
     steps:
@@ -43,14 +48,15 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
-  # One job, named `ci`, so it can be the required check. It runs in an Arch Linux container:
+  # The branch rules require this job by name (https://github.com/nofuturekid/repo-standards).
+  # It runs in an Arch Linux container:
   # the app crate needs a current GTK4/libadwaita, which the Ubuntu runners lag behind on, and
   # Arch is the target the code is written and released against (release.yml builds there too).
-  ci:
-    name: ci
+  required:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    # Not == 'true': if `changes` itself fails, a skipped check would count as passed.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-26.04
     container: archlinux:latest
     timeout-minutes: 30
     steps:
