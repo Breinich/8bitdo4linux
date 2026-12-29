@@ -259,8 +259,8 @@ the star button leads from 7 to 2.
 
 ## Repairing a controller from its bootloader
 
-For `firmware recover`, module `update::boot`. **Not tried on a device yet**, but for `product`, `leave` and the reading, which a
-controller answered [V]. The rest is from the code of the controller's bootloader [V code]. The dongle has the same
+For `firmware recover`, module `update::boot`. Tried once on a controller, 1.09 over 1.10 with extra functions [V]; **not with a
+damaged firmware, and no interruption**. The rest is from the code of the controller's bootloader [V code]. The dongle has the same
 USB id, 2dc8:3208, and other addresses, so `product` is asked first.
 
 HID with 64 bytes and **no report id** (hidraw wants a 0 in front). The layout is the one of `81 05`, one byte earlier. The reply is

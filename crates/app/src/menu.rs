@@ -26,6 +26,9 @@ pub const ACCELS: &[(&str, &[&str])] = &[
 /// one menu model.
 pub fn button() -> gtk::MenuButton {
     let menu = gtk::gio::Menu::new();
+    let repair = gtk::gio::Menu::new();
+    repair.append(Some("Repair a Controller\u{2026}"), Some("app.repair"));
+    menu.append_section(None, &repair);
     let section = gtk::gio::Menu::new();
     section.append(Some("Keyboard Shortcuts"), Some("app.shortcuts"));
     section.append(Some("About 8BitDo4Linux"), Some("app.about"));

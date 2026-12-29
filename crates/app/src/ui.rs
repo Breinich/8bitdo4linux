@@ -4,7 +4,7 @@ use crate::art::Art;
 use crate::client::{self, ClientEvent, Device, Mode, Problem, State};
 use crate::device::{Battery, Ctl, DeviceView, Find, Known, Open, Target, display_name, link_text};
 use crate::pages::{self, Library};
-use crate::{fields, library, menu};
+use crate::{fields, library, menu, repair};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::Value;
@@ -25,6 +25,8 @@ struct Ui {
     spinner: gtk::Spinner,
     /// A command that helps.
     command: adw::Bin,
+    /// For a controller that is not listed because it does not start. Only with a daemon.
+    repair: gtk::Button,
     /// No answer from the daemon yet.
     connecting: std::cell::Cell<bool>,
     list: gtk::ListBox,
@@ -74,7 +76,7 @@ struct Shot {
     /// Show a long operation in the status bar (no request is sent).
     busy: bool,
     poke: bool,
-    /// "menu", "more" (the first row's), "about", "shortcuts", or the app action "quit", "apply", "revert": open/run that before the shot.
+    /// "menu", "more" (the first row's), "about", "shortcuts", or the app action "quit", "apply", "revert", "repair": open/run that before the shot.
     open: Option<String>,
     wizard: Option<String>,
     /// Render the macro editor for a macro with this name.
@@ -199,6 +201,7 @@ fn install_actions(app: &adw::Application, ui: &Rc<Ui>) {
     on("shortcuts", |ui| {
         menu::shortcuts(ui.window.upcast_ref());
     });
+    on("repair", |ui| repair::open(&ui.window, client::socket_path()));
     on("quit", |ui| {
         if main(ui) {
             ui.window.close();
@@ -251,7 +254,14 @@ fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
         .margin_top(24)
         .css_classes(["pill"])
         .build();
-    let start = start_page(&title, &text, &spinner, &command, &to_library);
+    let repair = gtk::Button::builder()
+        .label("Repair a controller that does not start\u{2026}")
+        .halign(gtk::Align::Center)
+        .visible(false)
+        .action_name("app.repair")
+        .css_classes(["flat"])
+        .build();
+    let start = start_page(&title, &text, &spinner, &command, &to_library, &repair);
     let stack = gtk::Stack::new();
     stack.add_named(&start, Some("start"));
     stack.add_named(&scroll, Some("devices"));
@@ -312,6 +322,7 @@ fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
         text,
         spinner,
         command,
+        repair,
         connecting: Default::default(),
         list,
         version,
@@ -341,6 +352,7 @@ fn start_page(
     spinner: &gtk::Spinner,
     command: &adw::Bin,
     button: &gtk::Button,
+    repair: &gtk::Button,
 ) -> adw::BreakpointBin {
     let art = Art::new("", false);
     art.area.set_content_height(320);
@@ -362,6 +374,7 @@ fn start_page(
     content.append(text);
     content.append(command);
     content.append(button);
+    content.append(repair);
     let clamp = adw::Clamp::builder().maximum_size(560).child(&content).build();
     let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
     let bin = adw::BreakpointBin::builder().width_request(300).height_request(200).child(&scroll).build();
@@ -441,6 +454,7 @@ impl Ui {
         self.spinner.stop();
         self.spinner.set_visible(false);
         self.command.set_visible(false);
+        self.repair.set_visible(false);
     }
 
     /// `None`: no daemon connection, the device list and any open device page go away.
@@ -454,6 +468,7 @@ impl Ui {
             if st.is_some() {
                 // A dongle without a controller that is on looks the same as nothing.
                 self.show_start("Switch on your controller", "Use its 2.4 GHz dongle or a USB cable.");
+                self.repair.set_visible(true);
             }
             root.set_title(APP_NAME);
             self.stack.set_visible_child_name("start");
@@ -847,6 +862,13 @@ impl Ui {
                 Some("about") => *ui.shot_target.borrow_mut() = Some(menu::about(ui.window.upcast_ref()).upcast()),
                 Some("shortcuts") => {
                     *ui.shot_target.borrow_mut() = Some(menu::shortcuts(ui.window.upcast_ref()).upcast());
+                }
+                Some("repair") => {
+                    repair::open(&ui.window, client::socket_path());
+                    *ui.shot_target.borrow_mut() = gtk::Window::list_toplevels()
+                        .into_iter()
+                        .find_map(|w| w.downcast::<adw::Window>().ok())
+                        .map(|w| w.upcast());
                 }
                 Some(act @ ("quit" | "apply" | "revert")) => {
                     // What the shortcut does: through the app action, with its guards.

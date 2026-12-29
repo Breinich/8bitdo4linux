@@ -33,6 +33,8 @@ mod synthetic;
 const TIMEOUT_MS: u32 = 3000;
 const HEADER_LEN: usize = 28;
 
+#[macro_export]
+#[doc(hidden)]
 macro_rules! enter {
     () => {
         "unplug the cable and the dongle, hold Home for about 12 seconds, then hold LB and RB while you plug the cable in"
@@ -44,8 +46,9 @@ pub const ENTER: &str = enter!();
 pub const RESCUE: &str = concat!(
     "If the controller does not start any more: ",
     enter!(),
-    ". It shows up as \"8BitDo Boot\". Then the command \"8bitdo4linux firmware recover <file>\" can install 8BitDo's .dat \
-     file again, or 8BitDo's own software can. We tried LB and RB, but neither of these two."
+    ". It shows up as \"8BitDo Boot\". Then \"Repair a Controller\" in the main menu of the app, the command \
+     \"8bitdo4linux firmware recover <file>\" or 8BitDo's own software can install its firmware again. We tried \
+     the first two once, on a controller that was not damaged."
 );
 
 /// A file that may be installed.

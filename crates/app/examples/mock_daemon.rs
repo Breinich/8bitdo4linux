@@ -44,6 +44,8 @@
 //! `["mock","update","quick"]` installs, and the controller is back before anybody saw it go,
 //! `["mock","early"]` answers the next `firmware cancel` as if it had come before the `firmware install` it is for,
 //! `["mock","installs"]` returns how often an install command was given.
+//! `["mock","boot","<what>"]` has a controller in its boot mode for `firmware recover`: `original`, `damaged`, `waiting` (an
+//! update of before) or `dongle`; `off` takes it away. `["mock","update","<state>"]` is for `firmware recover` too,
 //! `["mock","ring-light"]` switches the ring light on, as the command line does it with the extra function,
 //! `["mock","star"]` is a press of the star button: the next effect in the order that the ring light has since version 3,
 //! `["mock","effect","n"]` sets the lighting effect with this number,
@@ -148,6 +150,8 @@ pub struct Mock {
     /// Set by `mock update`.
     pub update_ends: String,
     pub installs: u64,
+    /// Set by `mock boot`.
+    pub boot: Option<String>,
     /// Set by `mock early`.
     pub early: bool,
     /// Set by `mock cable`.
@@ -256,6 +260,7 @@ impl Mock {
             update: Update::Idle,
             update_ends: "installed".into(),
             installs: 0,
+            boot: None,
             early: false,
             cable: false,
             several: false,
@@ -975,6 +980,10 @@ impl Mock {
                 self.update_ends = (*ends).to_owned();
                 Ok(json!({}))
             }
+            ["mock", "boot", what] => {
+                self.boot = (*what != "off").then(|| (*what).to_owned());
+                Ok(json!({}))
+            }
             ["mock", "early"] => {
                 self.early = true;
                 Ok(json!({}))
@@ -1272,11 +1281,12 @@ fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
                 }
                 send(&mut out, &json!({"id": id, "ok": true, "result": {"cancelled": cancelled}}));
             }
-            Some("firmware") if req.args.get(1).is_some_and(|a| a == "install") => {
+            Some("firmware") if req.args.get(1).is_some_and(|a| a == "install" || a == "recover") => {
                 let r = if sh.mock.update == Update::Idle {
                     sh.mock.update = Update::Running;
                     drop(sh);
-                    let r = install(&shared, &req.args[2..], id, &mut out);
+                    let run = if req.args[1] == "recover" { recover } else { install };
+                    let r = run(&shared, &req.args[2..], id, &mut out);
                     shared.lock().unwrap().mock.update = Update::Idle;
                     r
                 } else {
@@ -1460,6 +1470,92 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         other => format!("the update ended as {other}"),
     };
     ends(&state, text)
+}
+
+/// `firmware recover`, with the checks and texts of the daemon in short.
+fn recover(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStream) -> Result<Value, Fail> {
+    let mock = || shared.lock().unwrap();
+    let confirm = args.last().is_some_and(|a| a == "--confirm");
+    let file = args.first().filter(|a| *a != "--confirm");
+    let to = file.map(|f| {
+        let n = u16::from_str_radix(&f[..4], 16).unwrap().swap_bytes();
+        format!("{}.{:02}", n / 100, n % 100)
+    });
+    let step = Duration::from_millis(mock().mock.pause);
+    let mut report = |mut p: Value| {
+        (p["event"], p["id"]) = (json!("progress"), json!(id));
+        send(out, &p);
+        std::thread::sleep(step);
+    };
+    let mut checks = Vec::new();
+    let mut check = |check: &str, ok: bool, text: &str| checks.push(json!({"check": check, "ok": ok, "text": text}));
+    let boot = mock().mock.boot.clone();
+    let from =
+        boot.as_deref().filter(|b| matches!(*b, "original" | "waiting")).map(|_| mock().mock.versions[0].clone());
+    match boot.as_deref() {
+        None => check("device", false, "no controller is in its bootloader. To get it there: hold LB and RB (mock)"),
+        Some("dongle") => check("product", false, "this is a dongle, and only a controller can be repaired like this"),
+        Some(_) => {
+            for done in 1..=4 {
+                report(json!({"phase": "check", "done": done * 25, "total": 100}));
+            }
+            let give = "give this command 8BitDo's file";
+            check("no other update", file.is_some() || boot.as_deref() != Some("waiting"), give);
+            check("installed firmware", file.is_some() || from.is_some(), give);
+        }
+    }
+    let failed: Vec<&str> = checks.iter().filter(|c| c["ok"] == false).filter_map(|c| c["text"].as_str()).collect();
+    if !confirm {
+        return Ok(json!({"state": "checked", "ready": failed.is_empty(), "from": from, "checks": checks, "text": ""}));
+    }
+    if !failed.is_empty() {
+        return Err(("update_refused", failed.join(". ")));
+    }
+    let ends = |state: &str, text: &str| Ok(json!({"state": state, "from": from, "to": to, "text": text}));
+    const AGAIN: &str = "Run the same command again";
+    if file.is_some() {
+        for (phase, steps) in [("transfer", 20), ("verify", 5)] {
+            for done in 1..=steps {
+                report(json!({"phase": phase, "done": done * 100 / steps, "total": 100}));
+                if mock().mock.update == Update::Cancelled {
+                    return ends("cancelled", &format!("nothing was installed: cancelled. {AGAIN}"));
+                }
+                if mock().mock.boot.is_none() {
+                    return ends("stopped", &format!("nothing was installed: the connection broke. {AGAIN}"));
+                }
+            }
+        }
+        report(json!({"stage": "installing"}));
+        mock().mock.installs += 1;
+    }
+    let state = {
+        let mut sh = mock();
+        sh.mock.update = Update::Installing;
+        let done = if file.is_some() { "installed" } else { "left" };
+        match std::mem::replace(&mut sh.mock.update_ends, "installed".into()).as_str() {
+            "installed" => done.to_owned(),
+            other => other.to_owned(),
+        }
+    };
+    for _ in 0..5 {
+        report(json!({"stage": "restarting"}));
+    }
+    if state == "bootloader" {
+        return ends(&state, &format!("the controller is still in its bootloader. {AGAIN}"));
+    }
+    let mut sh = mock();
+    sh.mock.boot = None;
+    if let Some(to) = &to
+        && state == "installed"
+    {
+        sh.mock.versions[0].clone_from(to);
+        sh.mock.compared = "original".into();
+    }
+    if matches!(&*state, "installed" | "left") {
+        (sh.mock.gone, sh.mock.cable) = (false, true);
+    }
+    drop(sh);
+    ends(&state, "the controller is back (mock)")
 }
 
 /// Serves on `listener` forever (own threads).

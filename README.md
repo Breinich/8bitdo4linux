@@ -217,7 +217,7 @@ If the message says that the firmware is damaged, do not switch the device off, 
 
 With an extra function the controller does not run 8BitDo's firmware any more, but 8BitDo's with small changes of this
 project in it. Install it only if you accept that risk: if the controller does not start with it, the way back is
-["Repairing a controller"](#repairing-a-controller), and that was not tried on a controller yet.
+["Repairing a controller"](#repairing-a-controller), and that was tried only once, on a controller that was not damaged.
 
 All three were installed on one controller. `switch-off` and `home-led` work with the cable and over Bluetooth, and
 `switch-off` over 2.4 GHz too; of `home-led` only the older version 1 was tried there. `rings` works with the
@@ -301,8 +301,12 @@ Ring light (in the app its effects are on the page Lighting, in the list of all 
 
 ### Repairing a controller
 
-**`firmware recover` was not tried on a device yet**, only on a simulated one. We tried how to get a controller into its
-bootloader and out of it, but we have not written anything there. 8BitDo's own software can install the firmware too.
+This was tried once on a real controller: 1.09 installed from its bootloader, and then started from there without a file.
+**That controller was not damaged**; a damaged one and an interruption were only simulated. 8BitDo's own software can install
+the firmware too.
+
+In the app: "Repair a Controller" in the main menu, or on the start page. It leads through the same steps, and downloads
+the file itself. On the command line:
 
 1. Unplug the cable and the dongle, and hold Home for about 12 seconds, so that the controller is really off.
 2. Hold LB and RB while you plug the cable in, then let go. The controller shows up as "8BitDo Boot" (USB id 2dc8:3208).

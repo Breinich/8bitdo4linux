@@ -289,7 +289,7 @@ pub enum FirmwareCmd {
     /// Bluetooth, and `switch-off` over 2.4 GHz too; of `home-led` only the older version 1 was tried there. `rings`
     /// works with the cable; over Bluetooth and 2.4 GHz only older versions of it were tried, and the breathing after 5
     /// minutes not at all there. If the controller does not start with it, the way back is
-    /// `firmware recover`, which was not tried on a controller yet. To get a new version in place of an older one, install
+    /// `firmware recover`, which was tried only once, on a controller that was not damaged. To get a new version in place of an older one, install
     /// it in the same way. To take all out, install the same file without --with.
     Install {
         /// 8BitDo's file, unmodified
@@ -318,7 +318,8 @@ pub enum FirmwareCmd {
     /// With a file it installs that original 8BitDo firmware (.dat). Without one it only leaves the bootloader, if the
     /// firmware in the controller is an original and no update is waiting. To get there: unplug the cable and the
     /// dongle, hold Home for about 12 seconds, then hold LB and RB while you plug the cable in. After an interruption
-    /// do the same and run the command again. For a controller only. Not tried on a device yet.
+    /// do the same and run the command again. For a controller only. Tried once, on a controller that was
+    /// not damaged.
     Recover {
         file: Option<PathBuf>,
         /// Do it

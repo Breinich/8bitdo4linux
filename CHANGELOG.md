@@ -6,6 +6,13 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- "Repair a Controller" in the main menu, and on the start page: for a controller that does not start any more. It
+  shows how to get it into its boot mode (hold LB and RB while you plug the cable in), looks at its firmware, and then
+  starts it again or installs 8BitDo's 1.09 or 1.10 with its own download. So far this was only possible with
+  `8bitdo4linux firmware recover`. Tried once on a real controller, which was **not damaged** (#111).
+
 ### Fixed
 
 - Daemon: after switching to another user or logging out, the programs of the first user no longer see or change the

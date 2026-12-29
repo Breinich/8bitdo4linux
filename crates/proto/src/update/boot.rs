@@ -7,7 +7,8 @@
 //! the special addresses do not exist here.
 //!
 //! The dongle has the same USB id there and other addresses: [`product`] has to be asked first.
-//! Everything is **[V code]**, from the controller's bootloader. Tried on a controller are `08`, `05` and `07`.
+//! Everything is **[V code]**, from the controller's bootloader. A whole repair was tried once on a controller, 1.09 over
+//! 1.10 with extra functions.
 
 use crate::commands::{Ack, CH_DONGLE, Request};
 use crate::firmware::{BLOCK, READ_MAX, Target, original};

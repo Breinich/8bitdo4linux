@@ -225,7 +225,7 @@ impl Part {
         let cable = self.target != Target::Dongle && self.on_cable.get();
         let there = functions_in(&installed);
         let (target, beta) = (self.target, installed.beta);
-        firmware_update::open(&ctl, Plan { target, to, from, beta, cable, functions, installed: there });
+        firmware_update::open(&ctl, Plan { target, to, from, beta, cable, functions, installed: there, repair: false });
     }
 
     fn change(&self, f: impl FnOnce(&mut FirmwarePart, &mut Option<Release>)) {
@@ -290,7 +290,7 @@ fn is_newer(installed: &FirmwarePart, version: Version) -> bool {
 }
 
 /// The versions that can be installed, the newest first.
-fn known(target: Target) -> impl Iterator<Item = Version> {
+pub fn known(target: Target) -> impl Iterator<Item = Version> {
     VENDOR.iter().rev().filter(move |k| k.target == target).map(|k| k.version.into())
 }
 

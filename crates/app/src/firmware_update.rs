@@ -13,11 +13,12 @@ use crate::device::{Ctl, plain_row};
 use crate::versions::{self, HOST, Version};
 use adw::prelude::*;
 use eightbitdo_proto::firmware::Target;
-use eightbitdo_proto::update::RESCUE;
 use eightbitdo_proto::update::modules::{self, Module, SWITCH_OFF, VERSION, suffix};
+use eightbitdo_proto::update::{ENTER, RESCUE};
 use gtk::glib;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -34,6 +35,8 @@ pub struct Plan {
     /// The extra functions to put into it, and those that are in the installed one, `None` if it was not compared.
     pub functions: Vec<&'static Module>,
     pub installed: Option<Vec<&'static Module>>,
+    /// The controller is in its boot mode, see `repair`.
+    pub repair: bool,
 }
 
 pub fn device_name(target: Target) -> &'static str {
@@ -82,12 +85,17 @@ impl Plan {
             )
         } else {
             (
-                format!(
-                    "{} with its USB cable; it is never updated over the dongle. Its battery needs 50% or more.",
-                    if self.cable { "Leave the controller connected" } else { "Connect the controller" }
-                ),
+                if self.repair {
+                    "Leave the cable in; LB and RB are not needed any more. The battery cannot be checked in the boot mode."
+                        .to_owned()
+                } else {
+                    format!(
+                        "{} with its USB cable; it is never updated over the dongle. Its battery needs 50% or more.",
+                        if self.cable { "Leave the controller connected" } else { "Connect the controller" }
+                    )
+                },
                 "Leave the cable in, and press nothing on the controller until the result is shown.",
-                RESCUE,
+                if self.repair { AGAIN } else { RESCUE },
             )
         };
         let file = if self.functions.is_empty() {
@@ -115,6 +123,40 @@ impl Plan {
     }
 }
 
+/// After a repair that did not get to its end.
+const AGAIN: &str = concat!(
+    "What was installed before is not touched until the new firmware is completely in the controller. Leave the cable in and \
+     try it again. If the controller is not found then: ",
+    eightbitdo_proto::enter!(),
+    ". Do not start it without LB and RB before that: a damaged one may look dead for hours."
+);
+
+/// The daemon's texts for a repair name its commands, so these replace what follows after the reason.
+fn repair_text(state: &str, text: &str) -> Option<String> {
+    let reason = first_sentence(text);
+    match state {
+        "cancelled" => Some(format!("Nothing was installed. {AGAIN}")),
+        "stopped" | "unclear" => Some(format!("{reason} {AGAIN}")),
+        "bootloader" => Some(
+            "The new firmware is completely in the controller, but may not be installed yet. Let go of LB and RB, leave the \
+             cable in, and try it again. If it ends like this again: unplug the cable, hold Home for about 12 seconds, let \
+             go, and connect it again without pressing LB or RB."
+                .to_owned(),
+        ),
+        "damaged" => Some(
+            "The controller runs, but its firmware is neither the old nor the new one. Do not switch it off. Close this \
+             window, and install the firmware again on the page Firmware."
+                .to_owned(),
+        ),
+        "unknown" => Some(format!(
+            "The controller did not come back. It may still be installing: leave it alone for two minutes. If it stays away, \
+             get it into its boot mode again: {ENTER}. Then install the other version first: the chip for sticks, triggers \
+             and lights is only written if the version changes."
+        )),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Stage {
     /// The user decides: the first page, or a result.
@@ -137,7 +179,10 @@ enum Next {
 }
 
 struct Updater {
-    ctl: Rc<Ctl>,
+    main: adw::ApplicationWindow,
+    path: PathBuf,
+    /// The page that this was opened from. A repair has none.
+    ctl: Option<Rc<Ctl>>,
     plan: Plan,
     win: adw::Window,
     install: gtk::Button,
@@ -172,7 +217,7 @@ fn status_page(child: &impl IsA<gtk::Widget>) -> adw::StatusPage {
     adw::StatusPage::builder().child(child).vexpand(true).build()
 }
 
-fn pill(label: &str, class: &str) -> gtk::Button {
+pub fn pill(label: &str, class: &str) -> gtk::Button {
     gtk::Button::builder().label(label).halign(gtk::Align::Center).css_classes(["pill", class]).build()
 }
 
@@ -196,6 +241,11 @@ pub fn sentence(text: &str) -> String {
     let first = c.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
     let end = if text.ends_with(['.', '!', '?']) { "" } else { "." };
     first + c.as_str() + end
+}
+
+/// Without what follows, which is about commands in some of the daemon's texts.
+pub fn first_sentence(text: &str) -> String {
+    sentence(text.split(". ").next().unwrap_or_default())
 }
 
 /// Icon and heading for how it ended (`state` of docs/socket-protocol.md), and what can be done about it here.
@@ -274,9 +324,13 @@ impl Drop for BackingUp {
 
 /// Opens the window. Nothing is downloaded or sent before the user presses Install in it.
 pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
+    open_over(&ctl.window, ctl.path.clone(), Some(ctl.clone()), plan);
+}
+
+pub fn open_over(main: &adw::ApplicationWindow, path: PathBuf, ctl: Option<Rc<Ctl>>, plan: Plan) {
     let it = device_name(plan.target);
     let win = adw::Window::builder()
-        .transient_for(&ctl.window)
+        .transient_for(main)
         .modal(true)
         .title("Firmware")
         .default_width(560)
@@ -287,7 +341,9 @@ pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
     let bar = gtk::ProgressBar::builder().pulse_step(0.08).width_request(240).build();
     let buttons = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
     let u = Rc::new(Updater {
-        ctl: ctl.clone(),
+        main: main.clone(),
+        path,
+        ctl,
         win: win.clone(),
         install: pill("Install", if plan.same_or_older() { "destructive-action" } else { "suggested-action" }),
         stack: gtk::Stack::new(),
@@ -321,7 +377,9 @@ pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
     for (title, text) in u.plan.rows() {
         list.append(&plain_row(title, &text));
     }
-    list.insert(&u.backup_row(), 1);
+    if let Some(ctl) = &u.ctl {
+        list.insert(&u.backup_row(ctl), 1);
+    }
     let label = |text: &str, class| {
         let center = gtk::Justification::Center;
         gtk::Label::builder().label(text).wrap(true).justify(center).css_classes([class]).build()
@@ -342,12 +400,15 @@ pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
         content.append(&label(
             &format!(
                 "{} This is not 8BitDo's firmware any more, but 8BitDo's with changes of this project in it. If the \
-                 controller does not start with it, the way back is the repair from its bootloader (below), which was not \
-                 tried on a controller yet.",
+                 controller does not start with it, the way back is the repair from its bootloader (below), which was \
+                 tried only once, on a controller that was not damaged.",
                 modules::tried(&u.plan.functions)
             ),
             "warning",
         ));
+    }
+    if u.plan.repair {
+        content.append(&label(crate::repair::TRIED_ONCE, "warning"));
     }
     if u.plan.target == Target::Dongle {
         content.append(&label(
@@ -385,7 +446,7 @@ pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
         u.start();
     }));
     let w = Rc::downgrade(&u);
-    let main = ctl.window.connect_close_request(move |main| match w.upgrade() {
+    let guard = main.connect_close_request(move |main| match w.upgrade() {
         Some(u) => {
             let r = u.close_request(main.upcast_ref());
             if r == glib::Propagation::Proceed {
@@ -395,7 +456,7 @@ pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
         }
         None => glib::Propagation::Proceed,
     });
-    *u.guard.borrow_mut() = Some(main);
+    *u.guard.borrow_mut() = Some(guard);
     // It moves while there is nothing to count.
     let w = Rc::downgrade(&u);
     glib::timeout_add_local(Duration::from_millis(120), move || match w.upgrade() {
@@ -412,7 +473,7 @@ pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
         if r == glib::Propagation::Proceed
             && let Some(id) = u.guard.take()
         {
-            u.ctl.window.disconnect(id);
+            u.main.disconnect(id);
         }
         r
     });
@@ -421,13 +482,12 @@ pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
 
 impl Updater {
     /// Profiles are not touched by an update, but there is no better moment for a copy.
-    fn backup_row(&self) -> adw::ActionRow {
+    fn backup_row(&self, ctl: &Rc<Ctl>) -> adw::ActionRow {
         let text = "An update does not touch them. A backup is a good idea all the same.";
         let row = plain_row("Your profiles stay", text);
         let button = gtk::Button::builder().label("Back Up\u{2026}").valign(gtk::Align::Center).build();
         row.add_suffix(&button);
-        let (ctl, win, r, install) =
-            (self.ctl.clone(), self.win.downgrade(), row.downgrade(), self.install.downgrade());
+        let (ctl, win, r, install) = (ctl.clone(), self.win.downgrade(), row.downgrade(), self.install.downgrade());
         button.connect_clicked(move |button| {
             let (Some(win), Some(row), Some(install)) = (win.upgrade(), r.upgrade(), install.upgrade()) else { return };
             match ctl.now() {
@@ -453,7 +513,7 @@ impl Updater {
         self.cancel.set_sensitive(true);
         self.win.set_deletable(!fixed);
         // Neither going to sleep nor logging out in between.
-        let Some(app) = self.ctl.window.application() else { return };
+        let Some(app) = self.main.application() else { return };
         let flags = gtk::ApplicationInhibitFlags::SUSPEND | gtk::ApplicationInhibitFlags::LOGOUT;
         match (stage == Stage::Waiting, self.inhibited.get()) {
             (false, None) => self.inhibited.set(Some(app.inhibit(Some(&self.win), flags, Some("Installing firmware")))),
@@ -549,7 +609,7 @@ impl Updater {
 
     /// Again until it has stopped: the daemon may get this before the command that it is about.
     fn ask_to_stop(self: &Rc<Self>) {
-        client::spawn_job(self.ctl.path.clone(), vec![commands::firmware_cancel()], true);
+        client::spawn_job(self.path.clone(), vec![commands::firmware_cancel()], true);
         let u = Rc::downgrade(self);
         glib::timeout_add_local_once(Duration::from_millis(300), move || {
             if let Some(u) = u.upgrade().filter(|u| u.cancelling.get()) {
@@ -561,7 +621,9 @@ impl Updater {
     fn cancelled(&self) {
         let (icon, title, next) = result("cancelled", self.plan.target, self.plan.to);
         let damaged = self.damaged.get();
-        let text = if damaged {
+        let text = if self.plan.repair {
+            repair_text("cancelled", "").unwrap_or_default()
+        } else if damaged {
             "The installation was cancelled.".to_owned()
         } else if self.modified.get() {
             // Perhaps what an installation left before this window was opened.
@@ -573,7 +635,7 @@ impl Updater {
             format!("The {} keeps its old firmware.", device_name(self.plan.target))
         };
         let mut closing = self.closing.take();
-        if damaged {
+        if damaged || self.plan.repair {
             closing.clear(); // that has to be read first; it can be closed then
         }
         self.show_message(icon, &title, &text, next);
@@ -612,6 +674,9 @@ impl Updater {
     fn command(&self, confirm: bool) -> Args {
         let file = self.file.borrow();
         let file = file.as_deref().unwrap_or_default();
+        if self.plan.repair {
+            return commands::firmware_recover(Some(file), confirm);
+        }
         // A damaged firmware can have any version.
         let same_or_older = self.plan.same_or_older() || self.modified.get();
         commands::firmware_install(file, self.functions(), confirm, same_or_older, self.modified.get())
@@ -628,7 +693,10 @@ impl Updater {
             _ if u.cancelling.get() => u.cancelled(),
             Ok(r) if r.ready => u.run(u.command(true), |u, r| u.ended(r)),
             Ok(r) => {
-                let (title, text, next) = in_the_way(&r);
+                let (title, mut text, next) = in_the_way(&r);
+                if u.plan.repair && r.checks.iter().any(|c| !c.ok && c.check == "reading") {
+                    text = format!("{} {AGAIN}", first_sentence(&text));
+                }
                 u.show_message("dialog-warning-symbolic", title, &text, Some(next));
             }
             Err(e) => u.failed(&e),
@@ -641,7 +709,7 @@ impl Updater {
 
     /// Sends a command to the daemon. If the app ends meanwhile, the daemon stops, as long as that is possible.
     fn run(self: &Rc<Self>, cmd: Args, then: impl FnOnce(&Rc<Updater>, Result<InstallReply, RpcError>) + 'static) {
-        let rx = client::spawn_job(self.ctl.path.clone(), vec![cmd], true);
+        let rx = client::spawn_job(self.path.clone(), vec![cmd], true);
         let u = self.clone();
         glib::spawn_future_local(async move {
             while let Ok(msg) = rx.recv().await {
@@ -666,7 +734,9 @@ impl Updater {
         if self.cancelling.get() && !matches!(step, "installing" | "restarting" | "compare") {
             return;
         }
-        let copying = if self.damaged.get() {
+        let copying = if self.plan.repair {
+            "What was installed before is not touched yet. Do not unplug anything."
+        } else if self.damaged.get() {
             "The firmware is still damaged, and stays so if you cancel. Do not unplug or switch off anything."
         } else {
             "The old firmware is still there, and stays if you cancel. Do not unplug anything."
@@ -696,8 +766,14 @@ impl Updater {
         if r.state == "cancelled" {
             return self.cancelled();
         }
-        let (icon, title, next) = result(&r.state, self.plan.target, self.plan.to);
+        let (icon, title, mut next) = result(&r.state, self.plan.target, self.plan.to);
         let mut text = sentence(&r.text);
+        if self.plan.repair {
+            // The same again does no harm, only not from a controller that runs.
+            next = matches!(&*r.state, "cancelled" | "stopped" | "unclear" | "bootloader")
+                .then_some(Next::Retry("Try Again"));
+            text = repair_text(&r.state, &r.text).unwrap_or(text);
+        }
         if r.state == "installed" && self.plan.target == Target::Dongle {
             text += " You can switch the controller on again.";
         }
@@ -705,11 +781,11 @@ impl Updater {
             text += &where_to_set(self.functions());
         }
         self.show_message(icon, &title, &text, next);
-        if r.state == "damaged" {
+        if r.state == "damaged" && !self.plan.repair {
             self.damaged.set(true);
         }
         // The controller can be back so soon that its page never went.
-        if let Some(c) = self.ctl.now() {
+        if let Some(c) = self.ctl.as_ref().and_then(|c| c.now()) {
             c.known.extras.take();
             c.firmware_listeners.borrow().iter().for_each(|f| f());
         }
@@ -733,6 +809,7 @@ impl Updater {
         }
         let text = match e {
             RpcError::Remote(_) => sentence(&e.message()),
+            RpcError::Transport(_) if self.plan.repair => format!("{}.\n\n{AGAIN}", e.message()),
             RpcError::Transport(_) => {
                 format!("{}.\n\nThe installation had not begun, so the {it} should run as before.", e.message())
             }
@@ -748,7 +825,16 @@ mod tests {
     fn plan(from: Option<u16>, beta: bool) -> Plan {
         let (functions, installed) = (Vec::new(), Some(Vec::new()));
         let from = from.map(Into::into);
-        Plan { target: Target::ControllerOnCable, to: 110.into(), from, beta, cable: false, functions, installed }
+        Plan {
+            target: Target::ControllerOnCable,
+            to: 110.into(),
+            from,
+            beta,
+            cable: false,
+            functions,
+            installed,
+            repair: false,
+        }
     }
 
     /// Why: the flag switches off a check of the daemon, so an ordinary update must not carry it.
@@ -787,7 +873,13 @@ mod tests {
         let next = |failed: &[&str]| {
             let check = |c: &&str| commands::Check { check: (*c).into(), ok: false, text: "no cable".into() };
             let checks = failed.iter().map(check).collect();
-            in_the_way(&InstallReply { state: "checked".into(), text: "not possible".into(), ready: false, checks })
+            in_the_way(&InstallReply {
+                state: "checked".into(),
+                text: "not possible".into(),
+                ready: false,
+                from: None,
+                checks,
+            })
         };
         assert!(matches!(next(&["installed firmware"]).2, Next::Replace(_)));
         for other in [&["installed firmware", "battery"][..], &["version"], &["product"], &[]] {

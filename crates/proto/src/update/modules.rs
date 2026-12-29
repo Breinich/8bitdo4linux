@@ -46,7 +46,7 @@ pub fn warning(set: &[&Module]) -> String {
     format!(
         "With extra functions it is not 8BitDo's firmware any more, but 8BitDo's with changes of this project in it. {} \
          If the controller does not start with it, the way back is \"8bitdo4linux firmware recover\" from its bootloader, \
-         which was not tried on a controller yet.",
+         which was tried only once, on a controller that was not damaged.",
         tried(set)
     )
 }
@@ -711,7 +711,9 @@ mod tests {
             assert_eq!(text.contains("The other functions work"), rings && functions.len() > 1, "{text}");
         }
         assert!(
-            BUILDS.iter().all(|b| warning(b.functions).contains("recover\" from its bootloader, which was not tried"))
+            BUILDS
+                .iter()
+                .all(|b| warning(b.functions).contains("recover\" from its bootloader, which was tried only once"))
         );
         // Named in any order and twice, as `--with` allows it.
         assert_eq!(tried(&[&RINGS, &HOME_LED, &SWITCH_OFF, &RINGS]), tried(&ALL));

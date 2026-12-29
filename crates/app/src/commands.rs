@@ -277,11 +277,22 @@ pub fn firmware_install(
     same_or_older: bool,
     modified: bool,
 ) -> Args {
-    let hex = file.iter().fold(String::with_capacity(2 * file.len()), |s, b| s + &format!("{b:02x}"));
-    let mut a = vec!["firmware".to_owned(), "install".to_owned(), hex];
+    let mut a = vec!["firmware".to_owned(), "install".to_owned(), hex(file)];
     a.extend(functions.iter().flat_map(|m| ["--with".to_owned(), m.name.to_owned()]));
     let flags = [(confirm, "--confirm"), (same_or_older, "--allow-same-or-older"), (modified, "--allow-modified")];
     a.extend(flags.iter().filter(|f| f.0).map(|f| f.1.to_owned()));
+    a
+}
+
+fn hex(file: &[u8]) -> String {
+    file.iter().fold(String::with_capacity(2 * file.len()), |s, b| s + &format!("{b:02x}"))
+}
+
+/// The same for a controller in its boot mode. Without a file it is only looked at and, with `confirm`, started.
+pub fn firmware_recover(file: Option<&[u8]>, confirm: bool) -> Args {
+    let mut a = args(["firmware", "recover"]);
+    a.extend(file.map(hex));
+    a.extend(confirm.then(|| "--confirm".to_owned()));
     a
 }
 
@@ -290,7 +301,7 @@ pub fn firmware_cancel() -> Args {
     args(["firmware", "cancel"])
 }
 
-/// The reply to [`firmware_install`]: the result of the checks, or how it ended.
+/// The reply to [`firmware_install`] and [`firmware_recover`]: the result of the checks, or how it ended.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct InstallReply {
     pub state: String,
@@ -298,6 +309,9 @@ pub struct InstallReply {
     /// After the checks: it can be installed.
     #[serde(default)]
     pub ready: bool,
+    /// The installed version, if that is known.
+    #[serde(default)]
+    pub from: Option<String>,
     #[serde(default)]
     pub checks: Vec<Check>,
 }

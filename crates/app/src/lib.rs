@@ -20,6 +20,7 @@ pub mod macro_steps;
 pub mod menu;
 pub mod model;
 pub mod pages;
+pub mod repair;
 pub mod ring_lights;
 mod status;
 pub mod switch_off;

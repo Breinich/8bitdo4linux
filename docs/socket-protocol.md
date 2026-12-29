@@ -284,7 +284,7 @@ nothing is changed. The reply of `get` and `set`:
 ### Repairing a controller
 
 `firmware recover` is for a controller that is in its bootloader (USB id 2dc8:3208; hold LB and RB while the cable is plugged
-in). Not tried on a device yet. The file, the events, the cancel, `--device` and `device_busy` are as for `install`. The
+in). Tried once, on a controller that was not damaged. The file, the events, the cancel, `--device` and `device_busy` are as for `install`. The
 dongle has the same USB id there and is refused after one question that changes nothing.
 
 Checks, in this order: `file` (if there is one; it has to be for the controller), `device` (exactly one is in its bootloader,
