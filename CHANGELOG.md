@@ -6,6 +6,13 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Page Lighting: below each color wheel a hex field (`#rrggbb`, `rrggbb`, `#rgb` or `rgb`) and three number fields
+  (red, green and blue, 0 to 255) show the color the controller gets and take one typed in; the Brightness slider moves
+  the fields along (#149). A typed color is written as typed: the fields take its brightness for the Brightness slider
+  and keep its hue and saturation for the wheel.
+
 ### Fixed
 
 - Daemon: after switching to another user or logging out, the programs of the first user no longer see or change the

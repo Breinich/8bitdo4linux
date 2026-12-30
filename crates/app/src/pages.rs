@@ -1422,7 +1422,10 @@ fn wheel_pair(
         let a = adj.clone();
         let show = Rc::new(move |c| mark.show(model::wheel_differs(c, on_wheel(), a.value().round() as u8)));
         let (pk, s) = (pick.clone(), show.clone());
-        adj.connect_value_changed(move |_| s(pk.rgb()));
+        adj.connect_value_changed(move |_| {
+            s(pk.rgb());
+            pk.show_fields();
+        });
         let p = page.clone();
         pick.connect_set(move |c, user| {
             show(c);
@@ -1430,6 +1433,8 @@ fn wheel_pair(
                 p.mark();
             }
         });
+        let (a, b) = (adj.clone(), adj.clone());
+        pick.set_shade(move || a.value().round() as u8, move |v| b.set_value(f64::from(v)));
         pick
     });
     g.add(&outer);
@@ -1578,6 +1583,12 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let sel_g = group("Color of the selected lights", "Select one or more lights first.");
     let p = page.clone();
     let sel_btn = crate::wheel::ColourPick::new("Color of the selected lights", move || p.follows_drag());
+    {
+        let (a, b) = (adj.clone(), adj.clone());
+        sel_btn.set_shade(move || a.value().round() as u8, move |v| b.set_value(f64::from(v)));
+        let sb = sel_btn.clone();
+        adj.connect_value_changed(move |_| sb.show_fields());
+    }
     sel_btn.panel.add_css_class("card");
     sel_btn.panel.append(&bright_bar(&adj, factory.brightness()));
     sel_g.add(&sel_btn.panel);
