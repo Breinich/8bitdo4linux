@@ -6,6 +6,18 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Page Lighting: below each color wheel a hex field (`#rrggbb`, `rrggbb`, `#rgb` or `rgb`) and three number fields
+  (red, green and blue, 0 to 255) show the color the controller gets and take one typed in, written as typed (#149).
+
+### Changed
+
+- Page Lighting: the color wheels and the 24 lights of the Custom effect hold the colors as the controller gets them.
+  Brightness is the brightest channel of the profile: dragging it darkens all colors and a color picked or typed sets
+  it, so a typed hex color and a hex field beside the slider always agree; the wheel keeps the brightness of the color
+  it changes. Before, the wheels held full-brightness colors and a separate brightness was multiplied in on writing.
+
 ### Fixed
 
 - Daemon: after switching to another user or logging out, the programs of the first user no longer see or change the

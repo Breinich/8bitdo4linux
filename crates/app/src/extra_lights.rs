@@ -18,7 +18,7 @@ use crate::model::{self, LED_CHOICES};
 use crate::pages::{combo_row, confirm_dialog, full_text_value, group, problem_dialog};
 use crate::switch_off::{may_be_over, press_first};
 use crate::versions::Version;
-use crate::wheel::{ColourPick, Rgb};
+use crate::wheel::{ColourPick, Rgb, dim};
 use adw::prelude::*;
 use eightbitdo_proto::profile::{Colour, LedEffect};
 use eightbitdo_proto::rings::{self, FLASHES_SINCE, Kind, Percent, Rings, STAR_SINCE};
@@ -225,21 +225,6 @@ fn has_own_settings(version: u8, r: Rings) -> bool {
     r != Rings { brightness: r.brightness, ..Rings::standard_in(version, r.kind) }
 }
 
-/// A color as one of full brightness for the wheel, and how bright it is. [`dimmed`] gives it back exactly.
-fn split(c: Rgb) -> (Rgb, u8) {
-    let v = c.0.max(c.1).max(c.2);
-    if v == 0 {
-        return ((255, 255, 255), 0);
-    }
-    let full = |c: u8| ((u16::from(c) * 255 + u16::from(v) / 2) / u16::from(v)) as u8;
-    ((full(c.0), full(c.1), full(c.2)), v)
-}
-
-fn dimmed(c: Rgb, v: u8) -> Rgb {
-    let dim = |c: u8| ((u16::from(c) * u16::from(v) + 127) / 255) as u8;
-    (dim(c.0), dim(c.1), dim(c.2))
-}
-
 /// A background that is off gets this brightness when a color is chosen for it, or nothing would be seen of that.
 const VISIBLE: f64 = 32.0;
 
@@ -407,6 +392,11 @@ impl Section {
         let brightness = Slider::new("Brightness", "", 100.0);
         let background = Slider::new("Background", "", 255.0);
         let (colours, names, picks) = wheels();
+        {
+            // The background slider darkens the second color; the hex field shows it darkened.
+            let (a, b) = (background.scale.clone(), background.scale.clone());
+            picks[1].set_shade(move || a.value().round() as u8, move |v| b.set_value(f64::from(v)));
+        }
         let rings = Part::new(
             &RINGS,
             RING_LIGHT,
@@ -485,6 +475,8 @@ impl Section {
             let f = on(Section::edited);
             slider.scale.connect_value_changed(move |_| f());
         }
+        let p = self.picks[1].clone();
+        self.background.scale.connect_value_changed(move |_| p.show_fields());
         for (k, pick) in self.picks.iter().enumerate() {
             let s = Rc::downgrade(self);
             pick.connect_set(move |_, user| {
@@ -676,7 +668,7 @@ impl Section {
         self.base.set(self.unchanged(r.kind));
         self.speed.scale.set_value(f64::from(r.speed.get()));
         self.brightness.scale.set_value(f64::from(r.brightness.get()));
-        let (full, v) = split(r.color2.rgb());
+        let (full, v) = crate::wheel::split(r.color2.rgb()).unwrap_or(((255, 255, 255), 0));
         self.picks[0].set(r.color.rgb(), false);
         self.picks[1].set(full, false);
         self.background.scale.set_value(f64::from(v));
@@ -691,7 +683,7 @@ impl Section {
             speed: self.speed.percent(),
             brightness: self.brightness.percent(),
             color: colour(self.picks[0].rgb()),
-            color2: colour(dimmed(self.picks[1].rgb(), self.background.get())),
+            color2: colour(dim(self.picks[1].rgb(), self.background.get())),
         }
     }
 
@@ -989,11 +981,13 @@ mod tests {
         for a in 0..=255 {
             for b in 0..=255 {
                 let c = (a, b, a / 3);
-                let (full, v) = split(c);
-                assert_eq!(dimmed(full, v), c);
+                match crate::wheel::split(c) {
+                    Some((full, v)) => assert_eq!(dim(full, v), c),
+                    None => assert_eq!(c, (0, 0, 0), "only black has no place on the wheel"),
+                }
             }
         }
-        assert_eq!(split((0, 0, 16)), ((0, 0, 255), 16));
+        assert_eq!(crate::wheel::split((0, 0, 16)), Some(((0, 0, 255), 16)));
     }
 
     /// Why: a setting without a meaning looks broken, a missing one cannot be set.

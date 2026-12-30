@@ -14,7 +14,7 @@ Configure 8BitDo controllers on Linux, without the vendor's Windows software. Fi
   the command line.
 - **Macros:** record them from the controller or build them step by step, put them on any button, and
   keep any number of them on the computer.
-- **Lighting:** the stick ring effect, its colors on color wheels, brightness, Fire Ring speed (the
+- **Lighting:** the stick ring effect, its colors on color wheels or as hex or RGB numbers, brightness, Fire Ring speed (the
   picture of the controller shows it turning), and each of the 24 lights for the Custom effect.
 - **D-input mode:** battery and live view there too; settings need X-input mode ([Modes](#modes-of-the-controller)).
 - **Controller settings:** motion control, a vibration test per motor from the controller, guided stick and trigger

@@ -1414,18 +1414,16 @@ fn wheel_pair(
         col.append(&head);
         col.append(&pick.panel);
         card.insert(&gtk::FlowBoxChild::builder().child(&col).focusable(false).build(), -1);
-        // The wheel holds full-brightness colours, so the factory colour depends on the slider.
-        let (f, a) = (factory[k], adj.clone());
-        let on_wheel = move || model::factory_on_wheel(f, a.value().round() as u8, factory_v);
-        let (pk, w) = (pick.clone(), on_wheel.clone());
-        mark.button.connect_clicked(move |_| pk.set(w(), true));
-        let a = adj.clone();
-        let show = Rc::new(move |c| mark.show(model::wheel_differs(c, on_wheel(), a.value().round() as u8)));
-        let (pk, s) = (pick.clone(), show.clone());
-        adj.connect_value_changed(move |_| s(pk.rgb()));
+        // The wheel holds the colour the controller gets, so the factory colour goes in as it is.
+        let f = factory[k];
+        let pk = pick.clone();
+        mark.button.connect_clicked(move |_| pk.set(f, true));
+        let show = Rc::new(move |c| mark.show(model::colour_differs(c, f)));
+        let s = show.clone();
+        show(pick.rgb());
         let p = page.clone();
         pick.connect_set(move |c, user| {
-            show(c);
+            s(c);
             if user {
                 p.mark();
             }
@@ -1581,6 +1579,67 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     sel_btn.panel.add_css_class("card");
     sel_btn.panel.append(&bright_bar(&adj, factory.brightness()));
     sel_g.add(&sel_btn.panel);
+
+    // What the page would write: the colours of the wheels and of the 24 lights, as they are.
+    let current = {
+        let (dy, dyg, hot, hotg, sp, rg) =
+            (dyn_btn.clone(), dyn_bg_btn.clone(), hot_btn.clone(), hot_bg_btn.clone(), speed.clone(), rings.clone());
+        Rc::new(move || model::Lighting {
+            dynamic: (dy.rgb(), dyg.rgb()),
+            hotwheel: (hot.rgb(), hotg.rgb()),
+            speed: sp.get(),
+            single: rg.colours(),
+        })
+    };
+    // The colours as they were before a move of the Brightness slider, and their brightest channel:
+    // the slider darkens them from there, so a drag carries no rounding from one step to the next.
+    let base: Rc<RefCell<(model::Lighting, u8)>> = Rc::new(RefCell::new((current(), 255)));
+    let scaling = Rc::new(Cell::new(false));
+    // Puts the colours of `l` into the wheels and the lights.
+    let set_colours: Rc<dyn Fn(&model::Lighting)> = {
+        let (d, dbg, h, hbg, r) =
+            (dyn_btn.clone(), dyn_bg_btn.clone(), hot_btn.clone(), hot_bg_btn.clone(), rings.clone());
+        Rc::new(move |l: &model::Lighting| {
+            d.set(l.dynamic.0, false);
+            dbg.set(l.dynamic.1, false);
+            h.set(l.hotwheel.0, false);
+            hbg.set(l.hotwheel.1, false);
+            r.set_colours(l.single);
+        })
+    };
+    {
+        let (base, scaling, set_colours) = (base.clone(), scaling.clone(), set_colours.clone());
+        adj.connect_value_changed(move |a| {
+            if scaling.get() {
+                return;
+            }
+            let (colours, peak) = &*base.borrow();
+            let v = a.value().round().clamp(1.0, 255.0) as u8;
+            set_colours(&colours.scaled(v, *peak));
+        });
+    }
+    // A colour the user picks or types sets what the slider shows: the brightest channel now.
+    let sync_bright: Rc<dyn Fn()> = {
+        let (base, scaling, current, adj) = (base.clone(), scaling.clone(), current.clone(), adj.clone());
+        Rc::new(move || {
+            let l = current();
+            let peak = model::brightness_shown(&l);
+            *base.borrow_mut() = (l, peak);
+            if adj.value().round() as u8 != peak {
+                scaling.set(true);
+                adj.set_value(f64::from(peak));
+                scaling.set(false);
+            }
+        })
+    };
+    for pick in [&dyn_btn, &dyn_bg_btn, &hot_btn, &hot_bg_btn] {
+        let sync = sync_bright.clone();
+        pick.connect_set(move |_, user| {
+            if user {
+                sync();
+            }
+        });
+    }
     let sel_row = plain_row("Selection", "");
     let all = gtk::Button::builder().label("Select all").valign(gtk::Align::Center).build();
     sel_row.add_suffix(&all);
@@ -1612,10 +1671,11 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         rings.connect_selected(update);
     }
     {
-        let (r, p) = (rings.clone(), page.clone());
+        let (r, p, sync) = (rings.clone(), page.clone(), sync_bright.clone());
         sel_btn.connect_set(move |c, user| {
             if user && r.paint(c) {
                 p.mark();
+                sync();
             }
         });
     }
@@ -1624,16 +1684,18 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         all.connect_clicked(move |_| r.select_all());
         let r = rings.clone();
         sync.connect_active_notify(move |s| r.sync.set(s.is_active()));
-        let (r, p) = (rings.clone(), page.clone());
+        let (r, p, sync) = (rings.clone(), page.clone(), sync_bright.clone());
         l2r.connect_clicked(move |_| {
             if r.copy_ring(true) {
                 p.mark();
+                sync();
             }
         });
-        let (r, p) = (rings.clone(), page.clone());
+        let (r, p, sync) = (rings.clone(), page.clone(), sync_bright.clone());
         r2l.connect_clicked(move |_| {
             if r.copy_ring(false) {
                 p.mark();
+                sync();
             }
         });
     }
@@ -1703,21 +1765,10 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     }
 
     let (list1, extra1) = (list.clone(), extra.clone());
-    let (db1, dbb1, hb1, hbb1, sp1, rg1) =
-        (dyn_btn.clone(), dyn_bg_btn.clone(), hot_btn.clone(), hot_bg_btn.clone(), speed.clone(), rings.clone());
-    let (db2, dbb2, hb2, hbb2, sp2, rg2) = (dyn_btn, dyn_bg_btn, hot_btn, hot_bg_btn, speed, rings);
-    let (br1, br2) = (bright.clone(), bright);
-    // What the page would write.
-    let current = Rc::new(move || {
-        model::Lighting {
-            dynamic: (db2.rgb(), dbb2.rgb()),
-            hotwheel: (hb2.rgb(), hbb2.rgb()),
-            speed: sp2.get(),
-            single: rg2.colours(),
-        }
-        .scaled(br2.get().max(1), 255)
-    });
-    let (current1, filled) = (current.clone(), Cell::new(false));
+    let sp1 = speed.clone();
+    let (br1, base1, scaling1, set1, current1, current2) =
+        (bright, base.clone(), scaling.clone(), set_colours.clone(), current.clone(), current);
+    let filled = Cell::new(false);
     page.set_hooks(
         move |ctl| {
             if let Some(extra) = &extra1 {
@@ -1726,28 +1777,24 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
                 list1.show(None, &Extras::default(), Choice::Led(led));
             }
             if let Some(p) = ctl.profile.borrow().as_ref() {
-                // The colour buttons show full-brightness colours, the slider the brightness.
-                let dim = model::Lighting::of(p);
-                // The page's own write coming back: the wheels know the colours better than the
-                // controller, which has only their dimmed, rounded values.
-                if filled.replace(true) && current1() == dim {
+                // The wheels hold the colours as the controller has them.
+                let l = model::Lighting::of(p);
+                if filled.replace(true) && current1() == l {
                     return;
                 }
-                let v = model::brightness_shown(&dim);
-                let l = dim.scaled(255, v);
+                let v = model::brightness_shown(&l);
+                *base1.borrow_mut() = (l, v);
+                scaling1.set(true);
                 br1.set(f64::from(v));
-                db1.set(l.dynamic.0, false);
-                dbb1.set(l.dynamic.1, false);
-                hb1.set(l.hotwheel.0, false);
-                hbb1.set(l.hotwheel.1, false);
+                set1(&l);
                 sp1.set(f64::from(l.speed));
-                rg1.set_colours(l.single);
+                scaling1.set(false);
             }
         },
         move |ctl| {
             // `None`: it stays as it is. The effects of the ring light have a button of their own.
             let eff = list.chosen().vendor();
-            let l = current();
+            let l = current2();
             let patch = match ctl.profile.borrow().as_ref() {
                 Some(p) => model::lighting_change(p, &l),
                 None => Some(model::lighting_patch(&l)),
